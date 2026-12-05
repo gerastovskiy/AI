@@ -1,0 +1,94 @@
+@startuml
+title C4 Sequence: Пользователь запрашивает рекомендацию
+
+actor "Клиент" as customer
+participant "Bitrix" as bitrix
+participant "API Gateway\n(Nginx)" as gateway
+participant "Recommendation\nController" as controller
+participant "Recommendation\nOrchestrator\n(RAG Manager)" as orchestrator
+participant "Vector Search\nClient" as vsearch
+participant "Local Embedding\nModel (ONNX)" as embed
+database "Vector DB\n(Qdrant/Milvus)" as vectordb
+participant "SQL\nRepository" as sqlrepo
+database "SQL DB\n(PostgreSQL)" as sqldb
+participant "LLM Client" as llmclient
+participant "LLM Gateway\n(DLP/PII)" as llmgw
+participant "LLM Provider\n(внешний)" as llm
+participant "Monitoring\n(OTLP)" as monitoring
+
+customer -> bitrix: Открывает страницу товара
+bitrix -> gateway: POST /get_recommendation\n{customer_id, sku_id}\nHTTPS/JSON (mTLS)
+gateway -> controller: Маршрутизация\nInternal HTTP
+controller -> orchestrator: getRecommendations(customer_id, sku_id)
+
+note right of orchestrator
+  Пайплайн:
+  1. Retrieval (Vector DB) — top-50
+  2. Обогащение (SQL DB)
+  3. Re-ranking + краткое пояснение (LLM)
+  4. Сборка и возврат ответа
+
+  LLM output: 5 SKU + 1 короткая фраза на SKU
+
+  Fallback:
+  - LLM недоступен → top-5 по вектору,
+    SQL-фильтры применены, без пояснений
+end note
+
+== 1. Retrieval ==
+orchestrator -> vsearch: Поиск кандидатов (top-50)
+vsearch -> embed: Текст
+embed --> vsearch: Вектор
+vsearch -> vectordb: Поиск по вектору (limit=50)
+vectordb --> vsearch: 50 кандидатов (с весами)
+vsearch --> orchestrator: 50 кандидатов
+
+alt Кандидатов нет
+    orchestrator --> controller: пустой список
+    controller --> gateway: 204 No Content
+    gateway --> bitrix: 204
+    bitrix --> customer: блок рекомендаций не показан
+else Кандидаты есть
+    == 2. Обогащение из SQL DB ==
+    orchestrator -> sqlrepo: Контекст пользователя + метаданные кандидатов
+    sqlrepo -> sqldb: SELECT (карточки, история, правила)
+    sqldb --> sqlrepo: метаданные
+    sqlrepo --> orchestrator: обогащённые кандидаты (после SQL-фильтров)
+
+    == 3. Re-ranking + краткое пояснение (LLM) ==
+    orchestrator -> llmclient: Промпт + обогащённые кандидаты
+    llmclient -> llmgw: Internal HTTP
+    llmgw -> llmgw: DLP/PII фильтрация\n+ выбор модели + учёт токенов
+
+    alt LLM Provider недоступен
+        llmgw -> llm: External API (обезличенный промпт)
+        llm --> llmgw: timeout / error
+        llmgw -> llm: retry / fallback model
+        llm --> llmgw: error
+        llmgw --> llmclient: error после retry
+        llmclient --> orchestrator: ошибка
+        orchestrator -> orchestrator: fallback → top-5 по вектору,\nSQL-фильтры применены, без пояснений
+    else Успех
+        llmgw -> llm: External API (обезличенный промпт)
+        llm --> llmgw: 5 SKU (re-ranked)\n+ краткое пояснение (1 фраза)
+        llmgw --> llmclient: ответ
+        llmclient --> orchestrator: 5 SKU + краткое пояснение
+    end
+
+    == 4. Сборка и возврат ответа ==
+    orchestrator -> orchestrator: Сборка RecommendationResponse
+    orchestrator --> controller: RecommendationResponse (JSON)
+    controller --> gateway: 200 OK + JSON
+    gateway --> bitrix: 200 OK + JSON
+    bitrix --> customer: HTML с блоком рекомендаций
+end
+
+== 5. Асинхронно, после ответа клиенту ==
+par Async logging
+    orchestrator -> sqlrepo: Логирование запроса/ответа
+    sqlrepo -> sqldb: INSERT (лог)
+else Async metrics
+    orchestrator -> monitoring: метрики и трейсы
+end
+
+@enduml

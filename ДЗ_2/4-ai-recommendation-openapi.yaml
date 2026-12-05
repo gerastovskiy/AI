@@ -1,0 +1,118 @@
+openapi: 3.0.3
+info:
+  title: AI Recommendation Service API
+  version: 1.0.0
+  description: |
+    Внутренний REST/JSON API AI-системы рекомендаций, вызывается API Gateway по поручению Bitrix (server-to-server).
+    
+    Аутентификация: service token (Bearer, JWT).
+
+servers:
+  - url: https://ai-gateway.mvidimo.internal/api/v1
+
+paths:
+  /get_recommendation:
+    post:
+      operationId: getRecommendation
+      summary: Получить рекомендации для клиента
+      security:
+        - ServiceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecommendationRequest'
+      responses:
+        '200':
+          description: Рекомендации
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecommendationResponse'
+        '204':
+          description: Кандидатов не найдено
+        '400':
+          description: Некорректный запрос
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Отсутствует, невалиден или просрочен service token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Превышен rate limit (возвращается API Gateway)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Внутренняя ошибка AI Service
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Сервис недоступен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+components:
+  securitySchemes:
+    ServiceToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    RecommendationRequest:
+      type: object
+      required: [customer_id, sku_id]
+      properties:
+        customer_id:
+          type: integer
+        sku_id:
+          type: integer
+
+    RecommendationResponse:
+      type: object
+      required: [recommendations]
+      properties:
+        recommendations:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecommendationItem'
+
+    RecommendationItem:
+      type: object
+      required: [sku_id]
+      properties:
+        sku_id:
+          type: integer
+        explanation:
+          type: string
+          nullable: true
+          # null, если LLM недоступен и сработал fallback
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: integer
+          description: |
+            Числовой код. Первая цифра — источник:
+              1xxx — сервис (валидация, БД, LLM)
+              2xxx — инфраструктура (gateway, rate limit)
+            1001 — VALIDATION_ERROR
+            1002 — UNAUTHORIZED
+            1004 — VECTOR_DB_UNAVAILABLE
+            1005 — SQL_DB_UNAVAILABLE
+            1006 — LLM_UNAVAILABLE
+            1999 — INTERNAL_ERROR
+        message:
+          type: string
