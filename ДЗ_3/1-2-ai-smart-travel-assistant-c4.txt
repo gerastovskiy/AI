@@ -1,0 +1,95 @@
+workspace "Smart Travel Assistant" "Мультиагентная система для оформления командировок" {
+
+    model {
+        user = person "Сотрудник" "Инициирует процесс командировки" {
+            tags "Person"
+        }
+
+        travelAssistant = softwareSystem "Умный помощник по командировкам" {
+
+            orchestrator = container "Оркестратор" "Управляет диалогом и маршрутизацией задач между агентами" "Python, LangGraph"
+            
+            policyAgent = container "Агент внутренних политик и бюджета" "Проверяет правила и лимиты (RAG)" "Python, RAG Pipeline"
+            
+            transportAgent = container "Агент транспорта" "Ищет и бронирует билеты" "Python, API Client"
+            
+            accommodationAgent = container "Агент размещения" "Ищет и бронирует отели" "Python, API Client"
+
+            vectorDB = container "База нормативных документов" "Хранит эмбеддинги внутренних регламентов, политик и приказов" "Qdrant / Milvus" {
+                tags "Database"
+            }
+        }
+
+        llmProvider = softwareSystem "LLM Provider" "Внешний API LLM (Т1GPT, YandexGPT)" {
+            tags "External System"
+        }
+
+        erpSystem = softwareSystem "ERP-система" "Проверка доступного бюджета и лимитов подразделения" {
+            tags "External System"
+        }
+
+        gdsAPI = softwareSystem "API Авиакомпаний" "Внешний агрегатор авиабилетов (например, Aviasales)" {
+            tags "External System"
+        }
+
+        hotelAPI = softwareSystem "API Отелей" "Внешний агрегатор отелей (например, Aviasales)" {
+            tags "External System"
+        }
+
+        # Взаимодействие пользователя
+        user -> orchestrator "Задает запрос на командировку"
+
+        # Взаимодействие агентов с LLM Provider
+        orchestrator -> llmProvider "Планирование шагов и генерация финального ответа"
+        policyAgent -> llmProvider "Анализ текста регламентов, генерация ответа"
+        transportAgent -> llmProvider "Извлечение параметров поиска"
+        accommodationAgent -> llmProvider "Извлечение параметров поиска"
+
+        # Маршрутизация задач от Оркестратора к агентам
+        orchestrator -> policyAgent "1. Проверить политику и бюджет"
+        orchestrator -> transportAgent "2. Найти билеты"
+        orchestrator -> accommodationAgent "3. Найти отели"
+
+        # Работа агента политик
+        policyAgent -> vectorDB "Векторный поиск по регламентам"
+        policyAgent -> erpSystem "Запрос доступного бюджета"
+
+        # Работа внешних агентов
+        transportAgent -> gdsAPI "Поиск и бронирование билетов"
+        accommodationAgent -> hotelAPI "Поиск и бронирование отелей"
+
+        # Возврат результатов Оркестратору
+        policyAgent -> orchestrator "Разрешение / Рекомендации"
+        transportAgent -> orchestrator "Варианты билетов"
+        accommodationAgent -> orchestrator "Варианты отелей"
+    }
+
+    views {
+        # L1: Контекст
+        systemContext travelAssistant "Context" {
+            include *
+            autolayout lr
+        }
+
+        # L2: Контейнеры
+        container travelAssistant "Containers" {
+            include *
+            autolayout lr
+        }
+
+        styles {
+            element "Person" {
+                shape Person
+                background #08427b
+                color #ffffff
+            }
+            element "External System" {
+                background #999999
+                color #ffffff
+            }
+            element "Database" {
+                shape Cylinder
+            }
+        }
+    }
+}

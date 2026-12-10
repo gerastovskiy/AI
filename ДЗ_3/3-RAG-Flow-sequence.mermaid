@@ -1,0 +1,49 @@
+sequenceDiagram
+    autonumber
+    actor User as Сотрудник
+    participant Orch as Оркестратор
+    participant LLM as LLM Provider (T1GPT/YandexGPT)
+    participant Pol as Агент Политик и Бюджета
+    participant VDB as База нормативных документов
+    participant ERP as ERP-система
+    participant Trans as Агент транспорта
+    participant Acc as Агент размещения
+    participant GDS as API авиакомпаний
+    participant Hotel as API отелей
+
+    Note over User,Hotel: Сценарий: командировка из Москвы в Магадан, 31 декабря - 01 января
+
+    User->>Orch: «Не хочу командировку в Магадан 31 декабря - 01 января»
+    Orch->>LLM: Извлечь сущности (город, даты, цель)
+    LLM-->>Orch: JSON {city: "GDX", dates: [2026-12-31, 2027-01-01]}
+
+    Orch->>Pol: 1. Проверить политику и бюджет (GDX, 31.12–01.01)
+    Pol->>VDB: Гибридный поиск (BM25 + Vector)
+    Note right of VDB: Фильтр метаданных:<br/>valid_to >= today<br/>department == Sales
+    VDB-->>Pol: Топ-20 чанков (п.3.2: бомж-класс, лимит 10000)
+    Pol->>LLM: Сформировать разрешение на основе контекста
+    LLM-->>Pol: JSON {allowed: true, class: "bum", limit: 10000}
+
+    Pol->>ERP: Запрос бюджета подразделения
+    ERP-->>Pol: Доступно 20000 ₽
+    Pol-->>Orch: Разрешено (бомж, лимит 10000)
+
+    par Параллельный поиск (оптимизация latency)
+        Orch->>Trans: 2. Найти билеты (бомж, до 10000)
+        Trans->>LLM: Извлечь параметры поиска
+        LLM-->>Trans: JSON {origin: "MOW", dest: "GDX", date: "2026-12-31"}
+        Trans->>GDS: Поиск билетов
+        GDS-->>Trans: Варианты (DP 1234, 6666 рублей)
+        Trans-->>Orch: Варианты билетов
+    and
+        Orch->>Acc: 3. Найти отели (до 1000 рублей/ночь)
+        Acc->>LLM: Извлечь параметры поиска
+        LLM-->>Acc: JSON {city: "Magadan", checkin: "2026-12-31", checkout: "2027-01-01"}
+        Acc->>Hotel: Поиск отелей
+        Hotel-->>Acc: Варианты (отель «Под мостом», 800 рублей/ночь)
+        Acc-->>Orch: Варианты отелей
+    end
+
+    Orch->>LLM: Сформировать итоговое предложение
+    LLM-->>Orch: Текст с цитатами пунктов регламента
+    Orch->>User: Итоговое предложение (билет + отель + лимиты + ссылки на приказы)
